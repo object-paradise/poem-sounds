@@ -1,0 +1,131 @@
+# Makes the poem sounds and publishes them to this repository's page. Started by hand, by someone who may write here.
+#
+# THE TIMER. It is OFF. ON: take the "# " away from the two lines under THE TIMER below. Then it looks four times a day, takes out
+# what is no longer public, adds what is new, and publishes only when something changed. OFF: put the "# " back.
+# GitHub stops the timers of a public repository after 60 days without activity. A watch outside this repository notices.
+#
+# It uses no secret and no cache, and reads only what is public. The sounds are never committed: they travel in one package
+# that the last job deletes, whatever happened before it.
+name: publish
+run-name: publish (${{ inputs.set || 'timed' }})
+on:
+  # THE TIMER
+  # schedule:
+  #   - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      set:
+        description: what to do
+        type: choice
+        default: update
+        options: [update, poems, tapes, more, timed, beep, 'off']
+      tapes:
+        description: 'only for "tapes": their names, with commas'
+        type: string
+        default: ''
+      hours:
+        description: 'only for "more": about how many hours of tape'
+        type: string
+        default: '3'
+      first:
+        description: the page does not exist yet
+        type: boolean
+        default: false
+      shrink:
+        description: yes, many sounds may go at once
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  make:
+    if: github.repository == 'object-paradise/poem-sounds' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    permissions:
+      contents: read
+    outputs:
+      go: ${{ steps.make.outputs.go }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: no sound is in this repository, now or in its history
+        run: |
+          if git log --all --name-only --format= | grep -iE '\.(mp3|aac|m4a|mp4|wav|ogg|tar)$'; then echo 'A sound is in git: stop.'; exit 1; fi
+      - name: is there anything to do?
+        id: look
+        if: (inputs.set || 'timed') == 'timed'
+        run: python3 make.py --set timed --look
+      - name: tools
+        if: steps.look.outputs.go != 'false'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg python3-venv
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install -q --require-hashes --only-binary :all: -r requirements.txt
+      - name: test
+        if: steps.look.outputs.go != 'false'
+        run: '"$RUNNER_TEMP/py/bin/python" -m unittest'
+      - name: make
+        id: make
+        if: steps.look.outputs.go != 'false'
+        env:
+          SET: ${{ inputs.set || 'timed' }}
+          HOURS: ${{ inputs.hours || '3' }}
+          FIRST: ${{ inputs.first && '--first' || '' }}
+          SHRINK: ${{ inputs.shrink && '--shrink' || '' }}
+        # The tapes are read from the event, not from env: GitHub prints env in the log, and tape names hold people's names.
+        run: '"$RUNNER_TEMP/py/bin/python" make.py --set "$SET" --tapes="$(jq -r ''.inputs.tapes // ""'' "$GITHUB_EVENT_PATH")" --hours="$HOURS" $FIRST $SHRINK --out "$RUNNER_TEMP/site"'
+      - name: pack
+        if: steps.make.outputs.go == 'true'
+        run: tar --dereference --hard-dereference --directory "$RUNNER_TEMP/site" -cf "$RUNNER_TEMP/artifact.tar" .
+      - if: steps.make.outputs.go == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: make
+    if: needs.make.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.page.outputs.page_url }}
+    steps:
+      - id: page
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  clean:
+    needs: [make, publish]
+    if: always() && github.repository == 'object-paradise/poem-sounds' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: delete every package, and look that none is left
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          list() { gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '.artifacts[].id'; }
+          for try in 1 2 3; do
+            ids=$(list) || exit 1
+            [ -z "$ids" ] && echo 'No package is left.' && exit 0
+            for id in $ids; do echo "package $id"; gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" || true; done
+            sleep 5
+          done
+          ids=$(list) || exit 1
+          [ -z "$ids" ] || { echo 'A package is still there.'; exit 1; }

@@ -1,0 +1,10 @@
+# No sound is ever kept in this repository.
+*.mp3
+*.aac
+*.m4a
+*.mp4
+*.wav
+*.ogg
+*.tar
+site/
+__pycache__/
