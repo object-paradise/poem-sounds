@@ -51,6 +51,7 @@ jobs:
       contents: read
     outputs:
       go: ${{ steps.make.outputs.go }}
+      tools: ${{ steps.tools.outcome }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -59,29 +60,38 @@ jobs:
       - name: no sound is in this repository, now or in its history
         run: |
           if git log --all --name-only --format= | grep -iE '\.(mp3|aac|m4a|mp4|wav|ogg|tar)$'; then echo 'A sound is in git: stop.'; exit 1; fi
+      # The tapes are read from the event, not from env: GitHub prints env in the log, and tape names hold people's names.
       - name: is there anything to do?
         id: look
-        if: (inputs.set || 'timed') == 'timed'
-        run: python3 make.py --set timed --look
-      - name: tools
-        if: steps.look.outputs.go != 'false'
-        run: |
-          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg python3-venv
-          python3 -m venv "$RUNNER_TEMP/py"
-          "$RUNNER_TEMP/py/bin/pip" install -q --require-hashes --only-binary :all: -r requirements.txt
-      - name: test
-        if: steps.look.outputs.go != 'false'
-        run: '"$RUNNER_TEMP/py/bin/python" -m unittest'
-      - name: make
-        id: make
-        if: steps.look.outputs.go != 'false'
         env:
           SET: ${{ inputs.set || 'timed' }}
           HOURS: ${{ inputs.hours || '3' }}
           FIRST: ${{ inputs.first && '--first' || '' }}
           SHRINK: ${{ inputs.shrink && '--shrink' || '' }}
-        # The tapes are read from the event, not from env: GitHub prints env in the log, and tape names hold people's names.
-        run: '"$RUNNER_TEMP/py/bin/python" make.py --set "$SET" --tapes="$(jq -r ''.inputs.tapes // ""'' "$GITHUB_EVENT_PATH")" --hours="$HOURS" $FIRST $SHRINK --out "$RUNNER_TEMP/site"'
+        run: python3 make.py --look --set "$SET" --tapes="$(jq -r '.inputs.tapes // ""' "$GITHUB_EVENT_PATH")" --hours="$HOURS" $FIRST $SHRINK
+      # Only for making sounds. If they cannot be had in time, the run still takes out what is hidden, and ends red at the end.
+      - name: tools
+        id: tools
+        if: steps.look.outputs.tools == 'true'
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg python3-venv
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install -q --require-hashes --only-binary :all: -r requirements.txt
+          "$RUNNER_TEMP/py/bin/python" -m unittest
+      - name: make
+        id: make
+        if: steps.look.outputs.go == 'true'
+        env:
+          SET: ${{ inputs.set || 'timed' }}
+          HOURS: ${{ inputs.hours || '3' }}
+          FIRST: ${{ inputs.first && '--first' || '' }}
+          SHRINK: ${{ inputs.shrink && '--shrink' || '' }}
+          TOOLS: ${{ steps.tools.outcome }}
+        run: |
+          if [ "$TOOLS" = success ]; then PY="$RUNNER_TEMP/py/bin/python"; NO=; else PY=python3; NO=--no-tools; fi
+          "$PY" make.py --set "$SET" --tapes="$(jq -r '.inputs.tapes // ""' "$GITHUB_EVENT_PATH")" --hours="$HOURS" $FIRST $SHRINK $NO --out "$RUNNER_TEMP/site"
       - name: pack
         if: steps.make.outputs.go == 'true'
         run: tar --dereference --hard-dereference --directory "$RUNNER_TEMP/site" -cf "$RUNNER_TEMP/artifact.tar" .
@@ -129,3 +139,6 @@ jobs:
           done
           ids=$(list) || exit 1
           [ -z "$ids" ] || { echo 'A package is still there.'; exit 1; }
+      - name: go red when the tools could not be had (what is hidden went all the same)
+        if: needs.make.outputs.tools == 'failure'
+        run: exit 1

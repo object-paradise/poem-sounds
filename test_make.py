@@ -108,11 +108,13 @@ class Page(unittest.TestCase):
         with self.assertRaises(make.Stop): self.go('update')
     def timer(self):
         """What the workflow does on a timer: look, and only then make; returns None when nothing is published."""
+        self.tools = None
         def said(f):
             p = f'{self.tmp}/out'; pathlib.Path(p).write_text(''); os.environ['GITHUB_OUTPUT'] = p
             try: r = f()
             finally: del os.environ['GITHUB_OUTPUT']
-            return pathlib.Path(p).read_text() == 'go=true\n', r
+            told = dict(x.split('=') for x in pathlib.Path(p).read_text().split()); self.tools = told.get('tools', self.tools)
+            return told['go'] == 'true', r
         live = self.live
         with mock.patch('builtins.print'): go, _ = said(lambda: make.run(make.options(['--set', 'timed', '--look', '--page', 'page/'])))
         if not go: return None
@@ -122,11 +124,11 @@ class Page(unittest.TestCase):
     def test_the_timer_rests_when_nothing_changed(self):
         self.go('poems', '--first'); self.made.clear(); self.assertIsNone(self.timer()); self.assertEqual(self.made, [])
     def test_the_timer_takes_out_a_hidden_line_and_a_hidden_tape(self):
-        self.go('poems', '--first'); self.lines['a'].pop(1); self.assertEqual(self.timer(), {'b/4000-5500.mp3'})
+        self.go('poems', '--first'); self.lines['a'].pop(1); self.assertEqual(self.timer(), {'b/4000-5500.mp3'}); self.assertEqual(self.tools, 'false')
         del self.lines['b']; self.assertEqual(self.timer(), set()); self.assertIsNone(self.timer())
     def test_the_timer_follows_a_corrected_time_and_a_new_poem(self):
         self.go('poems', '--first'); self.lines['a'][1] = line(1, 2100, 3600); self.assertEqual(self.timer(), {'a/2100-3600.mp3', 'b/4000-5500.mp3'})
-        self.poems.append('b:4:f'); self.assertIn('b/8000-9500.mp3', self.timer())
+        self.assertEqual(self.tools, 'true'); self.poems.append('b:4:f'); self.assertIn('b/8000-9500.mp3', self.timer())
     def test_the_timer_does_not_start_the_big_run_by_itself(self):
         self.go('poems', '--first'); self.assertIsNone(self.timer())
         self.go('more'); self.lines['c'] = [line(0, 0, 1500, tape='c')]; self.assertIn('c/0-1500.mp3', self.timer())
@@ -149,6 +151,9 @@ class Page(unittest.TestCase):
         with mock.patch.object(make, 'make_tape', some), mock.patch('sys.stdout', said), mock.patch.object(make.Plan, 'row', lambda s, t: {'len': 1}):
             make.run(make.options(['--set', 'more', '--first', '--page', 'page/', '--out', out]))
         self.assertIn('tape 2 of 3: left out (KeyError)', said.getvalue()); self.assertNotRegex(said.getvalue(), 'ann|smith|secret|one two')
+    def test_without_the_tools_the_hidden_line_still_goes(self):
+        self.go('poems', '--first'); self.lines['a'].pop(1); self.poems.append('b:4:f'); self.made.clear()
+        self.assertEqual(self.go('update', '--no-tools'), {'b/4000-5500.mp3'}); self.assertEqual(self.go('timed', '--no-tools'), {'b/4000-5500.mp3'}); self.assertEqual(self.made, [])
     def test_the_beep_comes_and_goes(self):
         self.go('beep', '--first'); self.assertTrue(os.path.isfile(f'{self.live}/test/beep.mp3'))
         self.poems = []; self.assertEqual(self.timer(), set()); self.assertFalse(os.path.exists(f'{self.live}/test'))

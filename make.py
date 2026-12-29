@@ -322,10 +322,10 @@ def finish(out, over, full=False):
     return sum(map(len, files.values())), size
 
 
-def tell(go):
-    """For the workflow: is there something to publish?"""
+def tell(**k):
+    """For the workflow. go: there is something to publish. tools: sound will be made (taking away needs no tools, and never waits for them)."""
     if p := os.environ.get('GITHUB_OUTPUT'):
-        with open(p, 'a') as f: f.write(f"go={'true' if go else 'false'}\n")
+        with open(p, 'a') as f: f.write(''.join(f"{n}={'true' if v else 'false'}\n" for n, v in k.items()))
 
 
 class Plan:
@@ -371,17 +371,19 @@ class Plan:
 
 
 def run(o):
-    if o.set == 'timed' and o.look:
-        p = Plan(o); print(f'{p.had - p.stay} to take out, {sum(map(len, p.want.values()))} to make'); tell(p.anything); return
+    if o.look:
+        if o.set == 'off': return tell(go=True, tools=False)
+        p = Plan(o); print(f'{p.had - p.stay} to take out, {sum(map(len, p.want.values()))} to make')
+        return tell(go=o.set != 'timed' or p.anything, tools=bool(p.want) or o.set == 'beep')
     if os.path.exists(o.out): raise Stop(f'{o.out} is already there')
     os.makedirs(o.out)
-    if o.set == 'off': tell(True); return finish(o.out, {})
+    if o.set == 'off': tell(go=True); return finish(o.out, {})
     p = Plan(o); over = p.over
     with ThreadPoolExecutor(8) as pool:
         copied = bring_over(o.page, p.keep, o.out, pool)
         if copied < p.stay: raise Stop(f'{p.stay - copied} sounds could not be read from the page')
         made = found = 0; failed = []
-        if p.want:
+        if p.want and not o.no_tools:   # without tools the hidden still goes, and what is missing is made another time
             ear = Ear(o.ear)
             for n, (t, lines) in enumerate(p.want.items(), 1):   # by number: anyone may read this log, and tape names hold people's names
                 t0 = time.time()
@@ -395,7 +397,7 @@ def run(o):
         subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-ac', '1', '-ar', str(RATE), '-c:a', 'libmp3lame', '-b:a', f'{KBPS}k', '-reservoir', '0', '-write_xing', '0', '-id3v2_version', '0', os.path.join(o.out, BEEP)], check=True)
     count, size = finish(o.out, over, p.full)
     say = f'{count} sounds on the page, {size / 1e6:.1f} MB. New: {made} (both edge words found in {found}). Kept: {copied}. Taken out: {p.had - p.stay} before, {gone} at the last look. Tapes left out: {len(failed)}.'
-    print(say); tell(o.set != 'timed' or made or gone or p.had != p.stay or p.beep)   # the timer publishes only a real change
+    print(say); tell(go=o.set != 'timed' or made or gone or p.had != p.stay or p.beep)   # the timer publishes only a real change
     if s := os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(s, 'a') as f: f.write(say + '\n')
     return count, size
@@ -403,7 +405,7 @@ def run(o):
 
 def options(argv=None):
     a = argparse.ArgumentParser(description='Makes the poem sounds.')
-    a.add_argument('--set', required=True, choices=['beep', 'update', 'poems', 'tapes', 'more', 'timed', 'off']); a.add_argument('--look', action='store_true')
+    a.add_argument('--set', required=True, choices=['beep', 'update', 'poems', 'tapes', 'more', 'timed', 'off']); a.add_argument('--look', action='store_true'); a.add_argument('--no-tools', action='store_true')
     a.add_argument('--tapes', default=''); a.add_argument('--hours', type=float, default=3)
     a.add_argument('--page', default='https://object-paradise.github.io/poem-sounds/'); a.add_argument('--out', default='site')
     a.add_argument('--first', action='store_true'); a.add_argument('--shrink', action='store_true'); a.add_argument('--ear', default=None)
